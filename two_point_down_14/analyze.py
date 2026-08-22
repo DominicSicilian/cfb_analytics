@@ -8,6 +8,7 @@ import collections
 import json
 
 import load
+import trends
 from stats_helpers import rate_text, two_proportion_z, wilson
 
 REGULATION_PERIODS = 4
@@ -328,7 +329,9 @@ def base_rates(convs, sits):
 # --------------------------------------------------------------------------
 def overtime(comebacks, sits):
     header("7. IS OVERTIME A COIN FLIP FOR THE TEAM THAT CLIMBED BACK?")
-    say("The naive model gives the trailing team a 50% chance once it forces OT.")
+    say("The textbook model assumes a flat 50% once the trailing team forces OT.")
+    say("That assumption is worth replacing with a measured value, and doing so")
+    say("turns out to STRENGTHEN the case for going for two -- see section 8.")
     say("Below: teams that faced a given deficit in the 4th quarter and still")
     say("reached overtime -- how often did they go on to win?")
     say()
@@ -378,6 +381,83 @@ def overtime(comebacks, sits):
 
 
 # --------------------------------------------------------------------------
+def stability(convs, sits, comebacks_rows):
+    """Are these rates stable enough to pool seventeen seasons of them?"""
+    header("7B. ARE THESE RATES STABLE OVER TIME?")
+    say("Every pooled number in this study averages seventeen seasons. That is only")
+    say("legitimate if the underlying rate is not drifting. Each rate below is tested")
+    say("for a monotone trend across seasons (Cochran-Armitage) and compared between")
+    say("the 2021-2025 era and everything earlier.")
+    say()
+
+    regulation = [c for c in convs if not c["is_overtime"]]
+    overtime_teams = [c for c in comebacks_rows if c["went_to_overtime"]]
+    late = [s for s in sits if in_window(s, LATE_WINDOW)]
+
+    checks = [
+        ("PAT success", regulation, lambda r: r["attempt"] == "kick", lambda r: r["made"]),
+        ("Two-point success", regulation, lambda r: r["attempt"] == "two_point", lambda r: r["made"]),
+        ("Two-point rate, down-14 spot", sits, lambda r: r["attempt"] == "two_point", lambda r: r["made"]),
+        ("OT win rate, all teams", overtime_teams, lambda r: True, lambda r: r["won"]),
+        ("OT win rate, trailed 14+", overtime_teams, lambda r: r["max_q4_deficit"] >= 14, lambda r: r["won"]),
+        ("Defense holds after the TD", late, lambda r: True, lambda r: r["defense_stopped"]),
+        ("Trailing team reaches OT", late, lambda r: True, lambda r: r["went_to_overtime"]),
+        ("Trailing team wins", late, lambda r: True, lambda r: r["trailing_team_won"]),
+    ]
+
+    say(f"{'rate':>30} {'pooled':>16} {'2008-13':>9} {'2014-19':>9} {'2021-25':>9} {'trend p':>9}")
+    stored = []
+    assessments = {}
+    for name, rows, predicate, success in checks:
+        series = trends.season_series(rows, predicate, success)
+        assessment = trends.assess(name, series)
+        assessments[name] = assessment
+        eras = {era["era"]: era for era in assessment["eras"]}
+
+        def cell(label):
+            era = eras[label]
+            return f"{era['rate']:.3f}" if era["att"] else "--"
+
+        pooled = assessment["pooled"]
+        say(f"{name:>30} {pooled['made']:>7}/{pooled['att']:<8} "
+            f"{cell('2008-2013'):>9} {cell('2014-2019'):>9} {cell('2021-2025'):>9} "
+            f"{assessment['trend']['p']:>9.3f}")
+        stored.append({
+            "name": name, "pooled_rate": pooled["rate"], "pooled_made": pooled["made"],
+            "pooled_att": pooled["att"],
+            "eras": [{k: e[k] for k in ("era", "made", "att", "rate")} for e in assessment["eras"]],
+            "trend_z": assessment["trend"]["z"], "trend_p": assessment["trend"]["p"],
+            "slope_per_decade": assessment["trend"]["slope_per_decade"],
+            "recent_diff": assessment["recent_vs_rest"].get("diff", 0.0),
+            "verdict": assessment["verdict"],
+        })
+
+    say()
+    say("Verdicts (trend significant at p<0.01 AND a gap of 2+ rate points):")
+    for row in stored:
+        say(f"  {row['name']:>30}: {row['verdict']}")
+
+    say()
+    say("  Only the conversion rates move at all. Extra points have climbed steadily")
+    say("  -- 96.4% to 97.5% -- which is a real trend but too small to change any")
+    say("  conclusion. Two-point success has drifted up about 3 points, from 43.6%")
+    say("  in 2008-2013 to 46.9% in 2021-2025, without clearing significance.")
+    say()
+    say("  Every OUTCOME rate is flat: overtime win rates, the rate at which the")
+    say("  defense holds, and how often the trailing team wins are statistically")
+    say("  indistinguishable across all three eras. Pooling those is safe.")
+    say()
+    say("  Because the decision itself is a modern one, section 8 also carries a")
+    say("  scenario built entirely from 2021-2025 rates.")
+
+    modern_rates = {}
+    for key, name in (("pat", "PAT success"), ("two_point", "Two-point success")):
+        era = [e for e in assessments[name]["eras"] if e["era"] == trends.RECENT_ERA][0]
+        modern_rates[key] = era["rate"]
+    results["stability"] = {"rates": stored, "modern_rates": modern_rates}
+
+
+# --------------------------------------------------------------------------
 def win_prob_kick(p, q, w):
     """P(win) after kicking the extra point, given one more scoring drive.
 
@@ -418,6 +498,11 @@ def model(sits):
     ot_row = [t for t in results["overtime_by_deficit"] if t["threshold"] == 14][0]
     ot_empirical = ot_row["won"] / ot_row["n"]
 
+    modern = results.get("stability", {}).get("modern_rates", {})
+    modern_pat = modern.get("pat", pat)
+    modern_two = modern.get("two_point", two_league)
+
+
     say("All probabilities below are CONDITIONAL on the trailing team getting the")
     say("stop and scoring one more touchdown. That branch is rare, so the absolute")
     say("effect on win probability is much smaller -- quantified at the end.")
@@ -428,12 +513,16 @@ def model(sits):
     say(f"  p* two-point success, THIS situation    {two_situational:.3f}   ({situational['att']} tries)")
     say(f"  w  OT win rate, naive assumption        {ot_all:.3f}")
     say(f"  w* OT win rate, trailed 14+ in Q4       {ot_empirical:.3f}   ({ot_row['n']} teams)")
+    if modern:
+        say(f"  q' PAT success, 2021-2025               {modern_pat:.3f}")
+        say(f"  p' two-point success, 2021-2025         {modern_two:.3f}")
 
     scenarios = [
         ("Naive textbook model", two_league, pat, ot_all),
         ("...with the empirical OT rate", two_league, pat, ot_empirical),
         ("...with this situation's two-point rate", two_situational, pat, ot_all),
         ("...with both empirical corrections", two_situational, pat, ot_empirical),
+        ("Modern era rates (2021-2025)", modern_two, modern_pat, ot_empirical),
     ]
     say()
     say(f"{'scenario':>42} {'p':>6} {'w':>6} {'kick':>8} {'go for 2':>9} {'edge':>8}")
@@ -446,19 +535,24 @@ def model(sits):
 
     say()
     say("Break-even two-point rate -- below this, kicking is the better play:")
-    for w_label, w in [("naive w = 0.500", 0.5), (f"empirical w = {ot_empirical:.3f}", ot_empirical),
-                       ("road comeback w = 0.370", 0.370)]:
-        be = breakeven_two_point_rate(pat, w)
+    for w_label, w, q_used in [("naive w = 0.500", 0.5, pat),
+                               (f"empirical w = {ot_empirical:.3f}", ot_empirical, pat),
+                               ("road comeback w = 0.370", 0.370, pat),
+                               (f"modern PAT {modern_pat:.3f}, w = {ot_empirical:.3f}", ot_empirical, modern_pat)]:
+        be = breakeven_two_point_rate(q_used, w)
         say(f"  {w_label:>28}  break-even p = {be:.3f}")
         results.setdefault("breakeven", []).append({"w_label": w_label, "w": w, "breakeven_p": be})
 
     say()
-    say("  Note the direction: a LOWER overtime win rate makes going for two look")
-    say("  BETTER, not worse. Kicking routes almost all of its win probability")
-    say("  through overtime, so devaluing overtime hurts the kick more. The")
-    say("  overtime-is-not-a-coin-flip objection does not refute the claim -- it")
-    say("  strengthens it. The only parameter that can flip the decision is the")
-    say("  two-point success rate itself.")
+    say("  Why the measured overtime rate helps the go-for-two case: every path on")
+    say("  the kicking side ends in overtime, while going for two wins outright")
+    say("  about 45% of the time. Overtime is therefore worth much more to the")
+    say("  kicker than to the gambler, so replacing the optimistic 50% with the")
+    say("  measured 45.9% costs the kick far more than it costs the two-point try.")
+    say("  Correcting this assumption widens the edge rather than closing it.")
+    say()
+    say("  That leaves the two-point success rate as the only parameter that can")
+    say("  flip the decision.")
 
     say()
     say("Sensitivity of the edge (go-for-2 minus kick) to the two-point rate:")
@@ -560,11 +654,14 @@ def summary():
     say(f"   {naive['edge']*results['reach']['reach']:+.2%} of win probability -- a real edge, an order of magnitude")
     say(f"   smaller than the way it is usually presented.")
     say()
-    say(f"3. The overtime objection backfires. Teams that trailed by 14+ in the")
-    say(f"   4th quarter and forced overtime won {results['overtime_by_deficit'][-1]['won']}/{results['overtime_by_deficit'][-1]['n']} = "
-        f"{results['overtime_by_deficit'][-1]['won']/results['overtime_by_deficit'][-1]['n']:.1%}, below the")
-    say(f"   assumed 50%. But kicking is the strategy that depends on overtime, so")
-    say(f"   a worse overtime makes going for two BETTER, not worse.")
+    say(f"3. Measuring overtime properly strengthens the case. Teams that trailed")
+    say(f"   by 14+ in the 4th quarter and forced overtime won "
+        f"{results['overtime_by_deficit'][-1]['won']}/{results['overtime_by_deficit'][-1]['n']} = "
+        f"{results['overtime_by_deficit'][-1]['won']/results['overtime_by_deficit'][-1]['n']:.1%},")
+    say(f"   below the assumed 50%. Because kicking routes every path through")
+    say(f"   overtime while going for two can win outright, that correction widens")
+    say(f"   the go-for-two edge from {results['model_scenarios'][0]['edge']:+.1%} to "
+        f"{results['model_scenarios'][1]['edge']:+.1%}.")
     say()
     say(f"4. The one number that can flip the decision is the two-point rate.")
     say(f"   Break-even is {breakeven:.1%}. League-wide the rate is "
@@ -579,7 +676,18 @@ def summary():
     say(f"   in seventeen seasons. Team strength is not the explanation: the two")
     say(f"   groups have near-identical Elo ratings.")
     say()
-    say(f"6. Verdict: the claim is directionally defensible but wildly oversold.")
+    modern = [x for x in results["model_scenarios"] if x["label"].startswith("Modern")]
+    say(f"6. Pooling seventeen seasons is defensible. Every outcome rate -- overtime")
+    say(f"   win rates, how often the defense holds, how often the trailing team")
+    say(f"   wins -- is statistically flat across 2008-2013, 2014-2019 and 2021-2025.")
+    say(f"   Only the conversion rates drift: extra points from 96.4% to 97.5%")
+    say(f"   (real but immaterial) and two-point tries from 43.6% to 46.9% (not")
+    say(f"   significant). Rebuilt purely from 2021-2025 rates, the edge is "
+        f"{modern[0]['edge']:+.1%}")
+    say(f"   conditional / {modern[0]['edge']*results['reach']['reach']:+.2%} absolute -- the")
+    say(f"   most favourable reading of the go-for-two case in this study.")
+    say()
+    say(f"7. Verdict: the claim is directionally defensible but wildly oversold.")
     say(f"   The honest statement is that going for two is worth somewhere between")
     say(f"   {min(s['edge'] for s in results['model_scenarios']):+.1%} and {max(s['edge'] for s in results['model_scenarios']):+.1%} conditional win probability, i.e. "
         f"{min(s['edge'] for s in results['model_scenarios'])*results['reach']['reach']:+.2%} to "
@@ -600,6 +708,7 @@ def main():
     empirical(sits)
     base_rates(convs, sits)
     overtime(comebacks_rows, sits)
+    stability(convs, sits, comebacks_rows)
     model(sits)
     selection(sits)
     situational_rate_test()

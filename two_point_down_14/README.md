@@ -28,17 +28,41 @@ of the decision.
 2. **The effect is much smaller than advertised.** It only matters if the defense
    holds *and* the offense scores again — which happens 14.6% of the time. In
    absolute terms the edge is about **+1.3%** of win probability.
-3. **The overtime objection backfires.** Teams that trailed by 14+ in the 4th quarter
-   and forced overtime won only 45.9% (n=109), not 50%. But *kicking* is the strategy
-   that routes its win probability through overtime, so a worse overtime makes going
-   for two **better**, not worse.
+3. **Correcting the overtime term supports the case.** Teams that trailed by 14+ in the
+   4th quarter and forced overtime won only 45.9% (n=109), not the assumed 50%. Because
+   *kicking* routes every path through overtime while going for two can win outright,
+   replacing the placeholder with the measured value **widens** the edge, +9.2% to +12.0%.
 4. **Only the two-point rate can flip the decision.** Break-even is **36.5%**.
    League-wide it is 45.2%. In this exact spot the observed rate is **37.5% (9/24)** —
    sitting right on the break-even line, on far too few attempts to be decisive.
 5. **The decision barely exists historically.** Zero teams went for two in this spot
    in Q4 inside 8:00 before 2019; the rate has since risen to 10-23%.
+6. **Pooling seventeen seasons is legitimate.** Every outcome rate is statistically flat
+   across 2008-13, 2014-19 and 2021-25. Only conversion rates drift, both upward. A model
+   built purely from 2021-25 rates puts the edge at +13.5% conditional / +1.97% absolute.
 
 Full numbers: [`output/report.txt`](output/report.txt).
+
+## Are the rates stable enough to pool?
+
+Averaging seventeen seasons is only honest if the underlying rate is not moving, so
+[`trends.py`](trends.py) tests every rate the analysis relies on: a Cochran-Armitage
+trend test across seasons, a chi-square for season-to-season homogeneity, and a
+Fisher's exact comparison of 2021-25 against everything earlier. A rate is only called
+drifting when the trend clears p < 0.01 **and** the era gap exceeds two rate points --
+with 93,657 extra points on record, a trivial drift is detectable without mattering.
+
+| rate | pooled | 2008-13 | 2014-19 | 2021-25 | trend p |
+| --- | --- | --- | --- | --- | --- |
+| Extra-point success | 97.0% | 96.4% | 97.1% | 97.5% | <0.001 |
+| Two-point success | 45.2% | 43.6% | 44.4% | 46.9% | 0.058 |
+| OT win rate, trailed 14+ | 45.9% | 45.5% | 47.2% | 44.8% | 0.855 |
+| Defense holds after the TD | 77.2% | 76.0% | 75.6% | 80.4% | 0.277 |
+| Trailing team wins | 7.0% | 6.0% | 9.1% | 5.4% | 0.518 |
+
+Only conversion rates move, and both move in favour of going for two. Every outcome
+rate is flat. `trends.assess()` works on any per-season (successes, trials) series, so
+this check is reusable for the next question rather than specific to this one.
 
 ## Data
 
@@ -67,10 +91,22 @@ classified run at 0.4-1.3% per season, except 2014 (3.3%) and 2021 (2.5%).
 Win/loss always comes from the `/games` endpoint, not the play data — play-by-play
 misses some overtime walk-off scores.
 
+## Caching
+
+Every CFBD response is written to `cache/` and every request checks that cache before
+touching the network. `fetch._cached` is the only function that can issue an HTTP
+request, and it only does so on a miss -- misses are printed and counted, so a run that
+quietly hits the API is visible rather than silent. Re-running the entire pipeline after
+the first warm makes **zero** API calls.
+
+```bash
+CFBD_OFFLINE=1 python3 analyze.py   # a cache miss raises instead of fetching
+```
+
 ## Running it
 
 ```bash
-python3 warm_cache.py   # pull plays and games (~1.5 GB, cached on disk)
+python3 warm_cache.py   # pull plays and games (~1.5 GB); a no-op once cached
 python3 datasets.py     # build the three analysis tables
 python3 analyze.py      # write output/report.txt and output/results.json
 ```
@@ -81,4 +117,6 @@ python3 analyze.py      # write output/report.txt and output/results.json
 | `logic.py` | score-timeline reconstruction and conversion classification |
 | `situations.py` | down-14 touchdown detection and downstream outcomes |
 | `datasets.py` | builds `situations`, `conversions`, `comebacks` in one pass |
+| `trends.py` | season-by-season stability testing for any binomial rate |
+| `stats_helpers.py` | Wilson intervals and two-proportion tests |
 | `analyze.py` | the analysis and report |

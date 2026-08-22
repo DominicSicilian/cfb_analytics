@@ -161,3 +161,4 @@ if __name__ == "__main__":
     write_csv(comebacks, "output/comebacks.csv")
     write_csv(quality, "output/data_quality.csv")
     print(f"\nsituations={len(sits)} conversions={len(convs)} comebacks={len(comebacks)}")
+    print(f"CFBD: {fetch.cache_report()}")
