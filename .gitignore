@@ -1,0 +1,23 @@
+# CFBD API key — never commit
+.cfbd_key
+*.cfbd_key
+
+# Cached raw API pulls (hundreds of MB, regenerable)
+cache/
+**/cache/
+
+# Generated analysis outputs — regenerable from the scripts, not worth tracking.
+# The final Excel workbook is the one output that is committed.
+output/
+**/output/
+*.csv
+report_*.html
+
+# Python bytecode
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# OS / editor junk
+.DS_Store
+~$*
