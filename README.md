@@ -2,6 +2,9 @@
 
 College football stats and analytics.
 
+Backlog of candidate analyses, plus data notes and conventions worth keeping:
+[`IDEAS.md`](IDEAS.md).
+
 ## Projects
 
 ### [`third_and_short/`](third_and_short) — 3rd-and-Short Outcomes
