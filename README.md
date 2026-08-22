@@ -32,6 +32,8 @@ and compares what teams did against a parameterised model of the decision.
 Short version: the arithmetic holds, but the edge is worth ~1-2% of win probability
 rather than the ~9% usually quoted, measuring overtime properly makes the case
 *stronger* rather than weaker, and the one number that decides the question has only
-ever been observed 24 times.
+ever been observed 24 times. Teams that did go for two won 20.4% of the time against
+9.6% for kickers across the 4th quarter -- a real gap that survives controls, but one
+carried by attempts made too early for the argument to apply.
 
 Methodology and full results: [`two_point_down_14/README.md`](two_point_down_14/README.md).

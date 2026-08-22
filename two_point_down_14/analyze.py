@@ -9,7 +9,8 @@ import json
 
 import load
 import trends
-from stats_helpers import rate_text, two_proportion_z, wilson
+from stats_helpers import (mann_whitney, mantel_haenszel, rate_text,
+                           two_proportion_z, wilson)
 
 REGULATION_PERIODS = 4
 
@@ -201,17 +202,136 @@ def compare(sits, window, label, require_stop=False):
     return stored
 
 
+def raw_win_rates(sits):
+    """The plainest possible comparison: who won, by what they chose."""
+    header("4. RAW WIN RATES BY CHOICE")
+    say("No conditioning, no modelling. Every down-14 touchdown in the study,")
+    say("split by whether the trailing team kicked or went for two.")
+    say()
+    say(f"{'split':>30} {'kicked':>28} {'went for 2':>26} {'diff':>8} {'p':>7}")
+
+    def line(label, rows, indent=0):
+        rows = [r for r in rows if r["attempt"] in ("kick", "two_point")]
+        kick = [r for r in rows if r["attempt"] == "kick"]
+        two = [r for r in rows if r["attempt"] == "two_point"]
+        kick_won = sum(1 for r in kick if r["trailing_team_won"])
+        two_won = sum(1 for r in two if r["trailing_team_won"])
+        diff, _, p = two_proportion_z(two_won, len(two), kick_won, len(kick))
+        say(f"{' ' * indent + label:>30} {kick_won:>4}/{len(kick):<5}{rate_text(kick_won, len(kick))} "
+            f"{two_won:>3}/{len(two):<3}{rate_text(two_won, len(two))} {diff:>+8.1%} {p:>7.3f}")
+        return {"split": label, "kick_n": len(kick), "kick_won": kick_won,
+                "two_n": len(two), "two_won": two_won, "diff": diff, "p": p}
+
+    table = [line("all down-14 TDs", sits)]
+    for period in (1, 2, 3, 4):
+        table.append(line(f"Q{period} only", [r for r in sits if r["period"] == period], indent=2))
+    say()
+    table.append(line("Q4, 8:00 or less", [r for r in sits if in_window(r, LATE_WINDOW)]))
+    table.append(line("Q4, 2:00-6:00", [r for r in sits if in_window(r, CORE_WINDOW)]))
+    table.append(line("Q4, under 2:00", [r for r in sits if in_window(r, (0, 120))]))
+    say()
+    say("Defense held (opponent scored no more points):")
+    held = [r for r in sits if r["defense_stopped"]]
+    table.append(line("all down-14 TDs", held))
+    table.append(line("Q4 any time", [r for r in held if r["period"] == 4], indent=2))
+    table.append(line("Q4, 8:00 or less", [r for r in held if in_window(r, LATE_WINDOW)], indent=2))
+    table.append(line("Q4, 2:00-6:00", [r for r in held if in_window(r, CORE_WINDOW)], indent=2))
+    say()
+    say("  Only the Q4-any-time row clears p<0.05. Section 4B tests whether that")
+    say("  survives controlling for when in the quarter the choice was made.")
+    results["raw_win_rates"] = table
+
+
+def stratified(sits):
+    """Does the Q4 result survive controlling for game state?"""
+    header("4B. DOES THE Q4 RESULT SURVIVE A CONTROL?")
+    q4 = [r for r in sits if r["period"] == 4 and r["attempt"] in ("kick", "two_point")]
+    two = [r for r in q4 if r["attempt"] == "two_point"]
+    kick = [r for r in q4 if r["attempt"] == "kick"]
+
+    say("The obvious worry is that the two groups are not choosing at the same")
+    say("moment: later in the quarter the trailing team wins far less often, so if")
+    say("two-point tries cluster early the raw gap would be an artefact.")
+    say()
+    two_times = [r["seconds_left"] for r in two]
+    kick_times = [r["seconds_left"] for r in kick]
+    timing = mann_whitney(two_times, kick_times)
+    say(f"  mean seconds left when kicking     {sum(kick_times)/len(kick_times):>6.0f}")
+    say(f"  mean seconds left when going for 2 {sum(two_times)/len(two_times):>6.0f}")
+    say(f"  Mann-Whitney p = {timing['p']:.3f}")
+    say()
+    say("  The distributions match, so the artefact does not exist. Testing it")
+    say("  directly anyway, by comparing within time bands and pooling:")
+    say()
+
+    bands = [(0, 120), (120, 240), (240, 360), (360, 480), (480, 600), (600, 900)]
+    say(f"{'time left':>14} {'kick n':>8} {'kick won':>10} {'2pt n':>7} {'2pt won':>9}")
+    strata, band_rows = [], []
+    for lo, hi in bands:
+        block = [r for r in q4 if lo <= r["seconds_left"] < hi]
+        k = [r for r in block if r["attempt"] == "kick"]
+        t = [r for r in block if r["attempt"] == "two_point"]
+        kw = sum(1 for r in k if r["trailing_team_won"])
+        tw = sum(1 for r in t if r["trailing_team_won"])
+        label = f"{lo//60}:00-{hi//60}:00"
+        say(f"{label:>14} {len(k):>8} {kw/len(k) if k else 0:>9.1%} {len(t):>7} "
+            f"{tw/len(t) if t else 0:>8.1%}")
+        strata.append((tw, len(t) - tw, kw, len(k) - kw))
+        band_rows.append({"window": label, "kick_n": len(k), "kick_won": kw,
+                          "two_n": len(t), "two_won": tw})
+
+    result = mantel_haenszel(strata)
+    say()
+    say(f"  Mantel-Haenszel odds ratio (two-point vs kick): {result['odds_ratio']:.2f}")
+    say(f"  MH chi-square = {result['chi2']:.2f}, p = {result['p']:.3f}, "
+        f"{result['strata']} informative bands")
+
+    # Same control, but on team strength rather than time.
+    say()
+    say("Same test stratified by pre-game Elo gap instead of time:")
+    rated = [r for r in q4 if r["trailing_elo"] and r["leading_elo"]]
+    elo_bands = [(-10000, -200), (-200, -100), (-100, 0), (0, 10000)]
+    elo_strata = []
+    for lo, hi in elo_bands:
+        block = [r for r in rated if lo <= (r["trailing_elo"] - r["leading_elo"]) < hi]
+        k = [r for r in block if r["attempt"] == "kick"]
+        t = [r for r in block if r["attempt"] == "two_point"]
+        kw = sum(1 for r in k if r["trailing_team_won"])
+        tw = sum(1 for r in t if r["trailing_team_won"])
+        elo_strata.append((tw, len(t) - tw, kw, len(k) - kw))
+    elo_result = mantel_haenszel(elo_strata)
+    if elo_result["odds_ratio"]:
+        say(f"  Mantel-Haenszel odds ratio: {elo_result['odds_ratio']:.2f}, "
+            f"p = {elo_result['p']:.3f}, {elo_result['strata']} informative bands")
+
+    say()
+    say("  So the raw Q4 gap is not a timing artefact and not a team-strength")
+    say("  artefact. What it remains is thin and lopsided: over half the two-point")
+    say("  tries in Q4 come with more than eight minutes left, which is exactly")
+    say("  where the one-more-drive premise does NOT hold (section 2). Inside 8:00")
+    say("  the gap collapses to +1.6%. Add the number of windows tested here and")
+    say("  this is suggestive support, not independent evidence.")
+    results["stratified"] = {
+        "timing_p": timing["p"],
+        "mean_seconds_kick": sum(kick_times) / len(kick_times),
+        "mean_seconds_two": sum(two_times) / len(two_times),
+        "bands": band_rows,
+        "mh_time": {k: v for k, v in result.items() if k != "strata"} | {"strata": result["strata"]},
+        "mh_elo": {k: v for k, v in elo_result.items() if k != "strata"} | {"strata": elo_result["strata"]},
+    }
+
+
 def empirical(sits):
-    header("4. WHAT ACTUALLY HAPPENED -- raw outcomes by choice")
-    say("Every down-14 touchdown, split by what the trailing team did with the")
-    say("conversion. Rates carry 95% Wilson intervals.")
+    header("5. OUTCOME TREES BY CHOICE")
+    say("The same comparison, broken out by how each game actually finished.")
+    say("Rates carry 95% Wilson intervals.")
     stored = []
     for window, label in [((0, 480), "Q4, 8:00 or less remaining"),
                           (CORE_WINDOW, "Q4, 2:00-6:00 remaining (premise holds)"),
                           ((0, 900), "Q4, any time remaining")]:
         stored.append(compare(sits, window, label))
 
-    header("5. CONTROLLING FOR THE DEFENSE -- opponent scored no more points")
+    header("5B. CONTROLLING FOR THE DEFENSE -- opponent scored no more points")
     say("The conversion choice only matters in games where the defense actually")
     say("gets the stop. Same splits, restricted to those games.")
     for window, label in [((0, 480), "Q4, 8:00 or less, defense held"),
@@ -670,11 +790,20 @@ def summary():
         f"{situational['made']}/{situational['att']} = {situational['made']/situational['att']:.1%} -- essentially")
     say(f"   ON the break-even line, but on far too few attempts to be decisive.")
     say()
-    say(f"5. Empirically, teams that went for two won more often than teams that")
-    say(f"   kicked, in every window tested. None of those differences is")
-    say(f"   statistically significant, and there are only 24 late-game attempts")
-    say(f"   in seventeen seasons. Team strength is not the explanation: the two")
-    say(f"   groups have near-identical Elo ratings.")
+    strat = results["stratified"]
+    say(f"5. Empirically, teams that went for two won more often in almost every")
+    say(f"   split. Across all of Q4 the gap is +10.8% (20.4% vs 9.6%, p=0.016),")
+    say(f"   and it is not an artefact of when the choice was made: the two groups")
+    say(f"   pick at statistically identical points in the quarter (p="
+        f"{strat['timing_p']:.2f}) and")
+    say(f"   the gap survives stratification by time (MH odds ratio "
+        f"{strat['mh_time']['odds_ratio']:.2f}, p={strat['mh_time']['p']:.3f})")
+    say(f"   and by Elo gap (OR {strat['mh_elo']['odds_ratio']:.2f}, "
+        f"p={strat['mh_elo']['p']:.3f}).")
+    say(f"   It is still not evidence on its own. Over half the Q4 two-point tries")
+    say(f"   come with 8:00+ left, where the one-more-drive premise fails; inside")
+    say(f"   8:00 the gap collapses to +1.6% on 24 attempts. Many windows were")
+    say(f"   tested. Call it consistent with the model, not confirmation of it.")
     say()
     modern = [x for x in results["model_scenarios"] if x["label"].startswith("Modern")]
     say(f"6. Pooling seventeen seasons is defensible. Every outcome rate -- overtime")
@@ -705,6 +834,8 @@ def main():
     data_quality(quality)
     possession_window(sits)
     adoption(sits)
+    raw_win_rates(sits)
+    stratified(sits)
     empirical(sits)
     base_rates(convs, sits)
     overtime(comebacks_rows, sits)

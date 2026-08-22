@@ -37,7 +37,14 @@ of the decision.
    sitting right on the break-even line, on far too few attempts to be decisive.
 5. **The decision barely exists historically.** Zero teams went for two in this spot
    in Q4 inside 8:00 before 2019; the rate has since risen to 10-23%.
-6. **Pooling seventeen seasons is legitimate.** Every outcome rate is statistically flat
+6. **The raw record leans toward going for two.** Across all of Q4, teams that went
+   for two won 20.4% against 9.6% for kickers (p=0.016). That is not a timing artefact
+   -- the two groups choose at statistically identical points in the quarter
+   (Mann-Whitney p=0.80) and the gap survives stratification by time (Mantel-Haenszel
+   OR 2.44, p=0.035) and by Elo gap (OR 2.15, p=0.088). But it is carried by attempts
+   with 8:00+ left, where the one-more-drive premise fails; inside 8:00 it collapses to
+   +1.6% on 24 attempts. Consistent with the model, not independent evidence for it.
+7. **Pooling seventeen seasons is legitimate.** Every outcome rate is statistically flat
    across 2008-13, 2014-19 and 2021-25. Only conversion rates drift, both upward. A model
    built purely from 2021-25 rates puts the edge at +13.5% conditional / +1.97% absolute.
 
@@ -118,5 +125,5 @@ python3 analyze.py      # write output/report.txt and output/results.json
 | `situations.py` | down-14 touchdown detection and downstream outcomes |
 | `datasets.py` | builds `situations`, `conversions`, `comebacks` in one pass |
 | `trends.py` | season-by-season stability testing for any binomial rate |
-| `stats_helpers.py` | Wilson intervals and two-proportion tests |
+| `stats_helpers.py` | Wilson intervals, two-proportion and Mantel-Haenszel tests |
 | `analyze.py` | the analysis and report |
