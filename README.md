@@ -21,3 +21,17 @@ Methodology, flags, and usage: [`third_and_short/README.md`](third_and_short/REA
 Not tracked (see [`.gitignore`](.gitignore)): the CFBD API key, the raw play cache,
 intermediate CSVs, and generated reports — all regenerable by rerunning the scripts. The
 Excel workbook is the one generated file committed.
+
+### [`two_point_down_14/`](two_point_down_14) — Down 14: Kick or Go For Two?
+
+Tests the standard claim that a team trailing by 14, having just scored a touchdown,
+should go for two rather than kick. Rebuilds every game's score timeline from CFBD
+play-by-play across 2008-2025 (excluding 2020), finds all 3,149 down-14 touchdowns,
+and compares what teams did against a parameterised model of the decision.
+
+Short version: the arithmetic holds, but the edge is worth ~1% of win probability
+rather than the ~9% usually quoted, the "overtime isn't a coin flip" objection argues
+the wrong direction, and the one number that decides the question has only ever been
+observed 24 times.
+
+Methodology and full results: [`two_point_down_14/README.md`](two_point_down_14/README.md).
